@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { request, schedule } from "./service.js";
+import { handleSession, sessionCookies } from "./session.js";
+import { schedule } from "./service.js";
 import { type Run } from "./store.js";
 import { dispatch } from "./push.js";
 export function handler(run: Run, local = false) {
@@ -55,7 +56,7 @@ export function handler(run: Run, local = false) {
             ? { local: true }
             : {
                 url: process.env.SUPABASE_URL,
-                key: process.env.SUPABASE_PUBLISHABLE_KEY,
+
                 push: process.env.VAPID_PUBLIC_KEY,
                 phone: process.env.SMS_ENABLED === "true",
               },
@@ -63,7 +64,17 @@ export function handler(run: Run, local = false) {
       const ip = String(
         req.headers["x-vercel-forwarded-for"] || req.socket.remoteAddress,
       );
-      return send(200, await request(run, body, token, ip, local));
+      return send(
+        200,
+        await handleSession(
+          run,
+          sessionCookies(req, res, local),
+          body,
+          token,
+          ip,
+          local,
+        ),
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
       const known =

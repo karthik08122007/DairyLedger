@@ -1,7 +1,15 @@
 import { useEffect, useState } from "react";
 import { Field, Form, safe, download, demo } from "./ui";
 import { db } from "./Settings";
-import { provider, login, logout, api, Replica, type Info } from "./cloud";
+import {
+  provider,
+  call,
+  login,
+  logout,
+  api,
+  Replica,
+  type Info,
+} from "./cloud";
 import { backup, validate } from "./validate";
 import { type Data, check } from "./model";
 import { credential } from "./auth";
@@ -13,7 +21,7 @@ export function AccountSecurity() {
   const [enabled, E] = useState(false);
   useEffect(() => {
     provider()
-      .then(({ client }) => E(!!client))
+      .then(({ config }) => E(!config.local))
       .catch(() => {});
   }, []);
   if (!enabled) return null;
@@ -35,13 +43,9 @@ export function AccountSecurity() {
       <button
         onClick={async () => {
           try {
-            const { client } = await provider();
-            const result = await client!.auth.mfa.enroll({
-              factorType: "totp",
-            });
-            if (result.error) throw result.error;
-            F(result.data.id);
-            Q(result.data.totp.qr_code);
+            const result = await call({ action: "enroll" });
+            F(result.id);
+            Q(result.qr);
           } catch (e) {
             safe(e);
           }
@@ -69,12 +73,7 @@ function Verify({ factor, done }: { factor: string; done: () => void }) {
   return (
     <Form
       submit={async (f) => {
-        const { client } = await provider();
-        const result = await client!.auth.mfa.challengeAndVerify({
-          factorId: factor,
-          code: f.code,
-        });
-        if (result.error) throw result.error;
+        await call({ action: "verify", factor, code: f.code });
         done();
       }}
     >
@@ -97,23 +96,17 @@ export function Connect({
     [mode, M] = useState("login"),
     [busy, B] = useState(false);
   async function checkAccount() {
-    const { config, client } = await provider();
+    const { config } = await provider();
     C(config);
-    if (client && (await client.auth.getSession()).data.session) {
-      const assurance = await client.auth.mfa.getAuthenticatorAssuranceLevel();
-      if (
-        assurance.data?.nextLevel === "aal2" &&
-        assurance.data.currentLevel !== "aal2"
-      ) {
-        const id = (await client.auth.mfa.listFactors()).data?.totp[0]?.id;
-        if (id) {
-          F(id);
+    try {
+      if (!config.local) {
+        const { factor } = await call({ action: "factor" });
+        if (factor) {
+          F(factor);
           S("Verify your sign-in");
           return;
         }
       }
-    }
-    try {
       const a = await api("list");
       A(a);
       S("");
@@ -151,8 +144,14 @@ export function Connect({
           <Form
             key={mode}
             submit={async (f) => {
-              await login(mode, f.email, f.password, f.phone, f.otp);
-              if (mode === "register" && !conf.local) {
+              const result = await login(
+                mode,
+                f.email,
+                f.password,
+                f.phone,
+                f.otp,
+              );
+              if (mode === "register" && !conf.local && !result.signedIn) {
                 S("Check your email to verify your account.");
                 M("login");
                 return;

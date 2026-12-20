@@ -83,6 +83,16 @@ for (const erase of hosted ? [false] : [true, false])
         const A = controls(a),
           B = controls(b),
           C = controls(customer);
+        await a.addInitScript(() => {
+          if (!sessionStorage.getItem("upgrade-test")) {
+            localStorage.setItem("dairy.dev", "old-local-test");
+            localStorage.setItem(
+              "sb-vjlkfhwmguuhzdrjwuef-auth-token",
+              "old-cloud-test",
+            );
+            sessionStorage.setItem("upgrade-test", "once");
+          }
+        });
         await a.goto(origin);
         await a.evaluate(async () => {
           await navigator.serviceWorker.ready;
@@ -116,6 +126,27 @@ for (const erase of hosted ? [false] : [true, false])
           .locator("form")
           .getByRole("button", { name: hosted ? "Sign in" : "Register" })
           .click();
+        await expect(
+          a.getByRole("button", { name: "Back up and connect" }),
+        ).toBeVisible({ timeout: 20000 });
+        expect(
+          await a.evaluate(() =>
+            Object.keys(localStorage).filter(
+              (k) => k === "dairy.dev" || k.endsWith("-auth-token"),
+            ),
+          ),
+        ).toEqual([]);
+        expect(await a.evaluate(() => document.cookie.includes("dairy-"))).toBe(
+          false,
+        );
+        expect(
+          (await a.context().cookies()).some(
+            (c) =>
+              c.name.endsWith("-access") &&
+              c.httpOnly &&
+              c.sameSite === "Strict",
+          ),
+        ).toBe(true);
         await A.click("Back up and connect");
         await A.fill("pin", pin);
         await A.click("Unlock");

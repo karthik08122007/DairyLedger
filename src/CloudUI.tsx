@@ -203,7 +203,7 @@ export function Access() {
                 WhatsApp
               </button>
             </div>
-            <img src={qr} alt="Private QR" style={{ maxWidth: "100%" }} />
+            <img src={qr} alt="Private QR" />
             <a href={qr} download="private-account.png">
               Download QR
             </a>
@@ -319,13 +319,7 @@ export function CloudPage() {
                   Difference {money(b.disputed)} · {balance(r.bal(b.customer))}{" "}
                   → {balance(r.bal(b.customer) - b.disputed)}
                 </p>
-                {b.image && (
-                  <img
-                    style={{ maxWidth: "100%" }}
-                    src={b.image}
-                    alt="Customer evidence"
-                  />
-                )}
+                {b.image && <img src={b.image} alt="Customer evidence" />}
                 {b.history.map((h: Info) => (
                   <p key={h.at}>
                     {h.author} · {date(h.at)} · {h.answer}

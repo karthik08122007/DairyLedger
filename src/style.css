@@ -1296,3 +1296,26 @@ td button + button {
     padding: 9px;
   }
 }
+progress.bar {
+  display: block;
+  width: 100%;
+  appearance: none;
+  border: 0;
+  background: #edf0f7;
+  overflow: hidden;
+  accent-color: var(--blue);
+}
+article:nth-child(even) progress.bar {
+  background: #edf0f7;
+  accent-color: #129774;
+}
+progress.bar::-webkit-progress-bar {
+  background: #edf0f7;
+}
+progress.bar::-webkit-progress-value {
+  background: var(--blue);
+  border-radius: 8px;
+}
+article:nth-child(even) progress.bar::-webkit-progress-value {
+  background: #129774;
+}

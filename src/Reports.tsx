@@ -487,7 +487,7 @@ export function Reports() {
           {k}
           <b>{money(v)}</b>
         </div>
-        <div className="bar" style={{ width: (v / max) * 100 + "%" }} />
+        <progress className="bar" aria-label={k} value={v} max={max || 1} />
       </article>
     ));
   };

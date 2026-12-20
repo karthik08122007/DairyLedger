@@ -12,16 +12,17 @@
       "source": "/(.*)",
       "headers": [
         {
-          "key": "Referrer-Policy",
-          "value": "no-referrer"
+          "key": "Strict-Transport-Security",
+          "value": "max-age=63072000; includeSubDomains; preload"
         },
+        { "key": "Referrer-Policy", "value": "no-referrer" },
         {
           "key": "X-Content-Type-Options",
           "value": "nosniff"
         },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; connect-src 'self' https://*.supabase.co; object-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'"
+          "value": "default-src 'self'; connect-src 'self'; object-src 'none'; img-src 'self' data: blob:; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'self'"
         }
       ]
     },

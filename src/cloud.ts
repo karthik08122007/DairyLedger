@@ -1,4 +1,3 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
 import { type Data, check, now, uid } from "./model";
 import { apply, type Op, type Binding, type Patch } from "./delta";
 import { validate } from "./validate";
@@ -10,7 +9,7 @@ export async function call(body: Info, token = ""): Promise<Info> {
   const r = await fetch("/api/dairy", {
     method: "POST",
     cache: "no-store",
-    credentials: "omit",
+    credentials: token || body.action === "exchange" ? "omit" : "same-origin",
     referrerPolicy: "no-referrer",
     headers: {
       "Content-Type": "application/json",
@@ -25,39 +24,42 @@ export async function call(body: Info, token = ""): Promise<Info> {
   check(r.ok, result.error || "Request failed");
   return result;
 }
-let config: Info | undefined, client: SupabaseClient | undefined;
+// Retire only the old session keys. Leave shop data, passcodes and pending changes alone.
+localStorage.removeItem("dairy.dev");
+localStorage.removeItem("sb-vjlkfhwmguuhzdrjwuef-auth-token");
+let config: Info | undefined;
+let callback: Promise<Info> | undefined;
 export async function provider() {
   config ??= await call({ action: "config" });
-  if (!config.local && !client) {
-    const { createClient } = await import("@supabase/supabase-js");
-    client ??= createClient(config.url, config.key, {
-      auth: { flowType: "pkce" },
-    });
+  const url = new URL(location.href),
+    code = url.searchParams.get("code");
+  if (code && !config.local) {
+    callback ??= call({ action: "code", code });
+    try {
+      await callback;
+    } finally {
+      url.searchParams.delete("code");
+      history.replaceState(
+        history.state,
+        "",
+        url.pathname + url.search + url.hash,
+      );
+    }
   }
-  return { config, client };
-}
-async function bearer() {
-  const { client } = await provider();
-  const token = client
-    ? (await client.auth.getSession()).data.session?.access_token
-    : localStorage.getItem("dairy.dev");
-  check(token, "Sign in again");
-  return token;
+  return { config };
 }
 export async function api(action: string, shop = "", args: Info = {}) {
-  return call(
-    { ...args, action, shop, name: navigator.userAgent.slice(0, 60) },
-    await bearer(),
-  );
+  await provider();
+  return call({
+    ...args,
+    action,
+    shop,
+    name: navigator.userAgent.slice(0, 60),
+  });
 }
 export async function logout() {
-  try {
-    await api("logout");
-  } finally {
-    await client?.auth.signOut({ scope: "local" });
-    localStorage.removeItem("dairy.dev");
-    location.reload();
-  }
+  await call({ action: "logout" });
+  location.reload();
 }
 export async function login(
   action: string,
@@ -66,32 +68,7 @@ export async function login(
   phone = "",
   otp = "",
 ) {
-  const { config, client } = await provider();
-  if (config.local) {
-    const res = await call({ action, email, password });
-    localStorage.setItem("dairy.dev", res.token);
-    return;
-  }
-  check(client, "Cloud unavailable");
-  const response =
-    action === "reset"
-      ? await client.auth.resetPasswordForEmail(email, {
-          redirectTo: location.origin + "/",
-        })
-      : action === "register"
-        ? await client.auth.signUp({
-            email,
-            password,
-            options: { emailRedirectTo: location.origin + "/" },
-          })
-        : action === "phone"
-          ? await client.auth.signInWithOtp({ phone })
-          : action === "otp"
-            ? await client.auth.verifyOtp({ phone, token: otp, type: "sms" })
-            : action === "newPassword"
-              ? await client.auth.updateUser({ password })
-              : await client.auth.signInWithPassword({ email, password });
-  if (response.error) throw response.error;
+  return call({ action, email, password, phone, otp });
 }
 export class Replica {
   db: Repository;
