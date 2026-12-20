@@ -9,3 +9,7 @@ Deploy from the project root so Vercel includes api/dairy.ts, the manifest, serv
 The existing production domain is https://dist-six-rose-83.vercel.app. Vercel runs the Node function in bom1. The database URL uses the Supabase transaction pool without sslmode parameters. DB_CA_BASE64 contains the base64-encoded Supabase root certificate. The driver verifies the chain and hostname. Review CA renewal before April 2031.
 
 Both migrations have already run in milk-billing. Do not replay them. Keep any follow-up SQL in new numbered migrations. The project carries other data and uses shared Auth. Check redirect settings before enabling public onboarding.
+
+## Automatic deployments
+
+The private [DairyLedger repository](https://github.com/karthik08122007/DairyLedger) is linked to the existing Vercel project named `dist`. A push to `main` triggers a production build from the repository root. Vercel serves the successful build at [DairyLedger](https://dist-six-rose-83.vercel.app/). Use a separate branch for previews. Production secrets stay in Vercel. Database migrations require a separate reviewed operation.
