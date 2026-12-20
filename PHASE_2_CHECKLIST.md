@@ -1,0 +1,13 @@
+# Phase 2 checklist
+- [x] Audit, plan and preservation of Phase 1
+- [x] A · production database, identity, membership and local isolation tests
+- [x] B · staged import, sync queue, offline replay and conflict checks
+- [x] C · private customer portal, statements, link exchange and local revocation tests
+- [x] D · complaint discussion, quantity correction and rejection tests
+- [x] E · bill versions, settlement tests and Vercel job registration
+- [x] F · local recovery, production deployment and Chrome offline reload
+- [ ] Real account email verification, SMS, password recovery, MFA and external notification delivery
+- [ ] Observe production schedule and run an independent disaster recovery drill
+- [ ] Test large multi-year ledgers and physical low-end devices
+- [ ] Validate all non-quantity disputes and manual corrections with dairy operators
+- [ ] Owner-controlled migration of existing local records after backup

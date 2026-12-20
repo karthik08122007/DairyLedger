@@ -1,0 +1,59 @@
+{
+  "name": "dairyledger",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "vitest run src server --testTimeout=30000 --hookTimeout=30000",
+    "dev": "vite",
+    "preview": "vite preview",
+    "build": "tsc && vite build",
+    "lint": "eslint src server api",
+    "e2e": "playwright test",
+    "local": "tsx server/local.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@fontsource-variable/inter": "^5.3.2",
+    "@playwright/test": "^1.66.1",
+    "@supabase/supabase-js": "^2.120.1",
+    "@types/node": "^26.6.12",
+    "@types/papaparse": "^5.5.3",
+    "@types/pg": "^8.23.1",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/web-push": "^3.6.4",
+    "dexie": "^4.4.7",
+    "esbuild": "^0.28.2",
+    "eslint": "^9.39.5",
+    "fake-indexeddb": "^6.2.9",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9",
+    "lucide-react": "^1.94.0",
+    "papaparse": "^5.7.2",
+    "pg": "^8.23.1",
+    "pngjs": "^7.0.0",
+    "prettier": "^3.10.3",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0",
+    "vite": "^7.3.8",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^4.1.12",
+    "web-push": "^4.0.0",
+    "zod": "^4.6.7"
+  },
+  "overrides": {
+    "workbox-build": {
+      "glob": "15.0.9"
+    }
+  }
+}

@@ -1,0 +1,14 @@
+node_modules
+dist
+.local-data
+.env*
+.openai
+supabase/.temp
+*.log
+*.md
+*.zip
+test-results
+browser
+server-build
+playwright.config.ts
+hosted-test-output
