@@ -3,7 +3,9 @@ import { z } from "zod";
 import { check, day, uid, item, qty, money } from "../src/model.js";
 import { report } from "../src/report.js";
 import { notify, respond } from "./billing.js";
-import { load, scope, type SQL, type RecordRow } from "./store.js";
+import { tables } from "../src/delta.js";
+import type { Data } from "../src/model.js";
+import { scope, type SQL, type RecordRow } from "./store.js";
 export const digest = (s: string) =>
   createHash("sha256").update(s).digest("hex");
 export const secret = () => randomBytes(32).toString("base64url");
@@ -50,7 +52,12 @@ export async function portal(q: SQL, token: string, input: RecordRow) {
   check(access, "Link expired or revoked");
   const shop = access.shop_id,
     id = access.customer_id;
-  await scope(q, shop);
+  await scope(
+    q,
+    shop,
+    undefined,
+    ["exchange", "view", "read"].includes(input.action),
+  );
   check(
     (
       await q(
@@ -60,9 +67,12 @@ export async function portal(q: SQL, token: string, input: RecordRow) {
     ).length,
     "Link expired or revoked",
   );
-  const d = await load(q, shop),
-    c = d.customers.find((x) => x.id === id && !x.archived);
-  check(c, "Account closed");
+  const [customer] = await q(
+    "select body from customers where shop_id=$1 and id=$2 and body->>'archived'='false'",
+    [shop, id],
+  );
+  check(customer, "Account closed");
+  const c = customer.body;
   if (exchange) {
     const session = secret();
     await q(
@@ -72,6 +82,41 @@ export async function portal(q: SQL, token: string, input: RecordRow) {
     await q("update links set last_seen=now() where id=$1", [access.id]);
     return { session };
   }
+  // report needs only this customer's transactions, products and shop settings.
+  const data: RecordRow = {};
+  for (const key of tables) data[key] = [];
+  data.customers = [c];
+  const sources = [
+    "shops",
+    "products",
+    "settings",
+    "sales",
+    "adjustments",
+    "payments",
+    "ledger_entries",
+    "audit_logs",
+    "sale_items",
+  ];
+  const query =
+    sources
+      .map(
+        (k) =>
+          "select '" +
+          k +
+          "' as source,seq,body from " +
+          k +
+          " where shop_id=$1" +
+          (["shops", "products", "settings"].includes(k)
+            ? ""
+            : k === "sale_items"
+              ? " and sale_id in (select id from sales where shop_id=$1 and customer_id=$2)"
+              : k === "audit_logs"
+                ? " and body->>'original' in (select body->>'ref' from ledger_entries where shop_id=$1 and customer_id=$2)"
+                : " and customer_id=$2"),
+      )
+      .join(" union all ") + " order by source,seq";
+  for (const row of await q(query, [shop, id])) data[row.source].push(row.body);
+  const d = data as Data;
   const r = report(d);
   if (input.action === "reply") await respond(q, shop, null, id, input);
   if (input.action === "complain") {

@@ -1,3 +1,4 @@
+import { tables } from "../src/delta.js";
 import { z } from "zod";
 import { day, check } from "../src/model.js";
 import {
@@ -22,16 +23,25 @@ export async function request(
   local = false,
 ) {
   const action = z.string().max(40).parse(input.action);
-  await throttle(
-    run,
-    ip +
-      ":" +
-      (["login", "register", "exchange"].includes(action) ? "login" : "api"),
-    ["login", "register", "exchange"].includes(action) ? 10 : 240,
+  const customer = ["exchange", "view", "complain", "reply", "read"].includes(
+    action,
   );
+  if (customer) {
+    await throttle(run, ip + ":portal", 1200);
+    // Bound the number of counter rows even for invalid or rotating tokens.
+    const bucket = parseInt(digest(token).slice(0, 6), 16) % 65536;
+    await throttle(
+      run,
+      "portal:" + action + ":" + bucket,
+      action === "exchange" ? 10 : 120,
+    );
+  } else {
+    const login = ["login", "register"].includes(action);
+    await throttle(run, ip + (login ? ":login" : ":api"), login ? 10 : 240);
+  }
   if (local && ["login", "register"].includes(action))
     return run((q) => localLogin(q, input));
-  if (["exchange", "view", "complain", "reply", "read"].includes(action)) {
+  if (customer) {
     if (action === "complain" || action === "reply")
       await throttle(run, token, 6);
     return run((q) => portal(q, token, input));
@@ -97,7 +107,13 @@ export async function owner(run: Run, u: Identity, input: RecordRow) {
         shop,
         u.actor,
       ]);
-    const t = await enroll(q, u, shop);
+    const t = await enroll(
+      q,
+      u,
+      shop,
+      ["info", "download", "page"].includes(action) ||
+        (action === "sync" && Array.isArray(input.ops) && !input.ops.length),
+    );
     switch (action) {
       case "eraseLedger": {
         check(
@@ -119,6 +135,50 @@ export async function owner(run: Run, u: Identity, input: RecordRow) {
           z.string().uuid().parse(input.id),
           z.number().int().safe().parse(input.balance),
         );
+      }
+      case "page": {
+        const erased = (await removed(q, shop)).sort();
+        const stamp = digest(
+          JSON.stringify([shop, t.epoch, t.revision, erased]),
+        );
+        const start = z
+          .number()
+          .int()
+          .min(0)
+          .max(tables.length - 1)
+          .parse(input.table);
+        const after = z
+          .string()
+          .regex(/^\d{1,18}$/)
+          .parse(input.after);
+        check(
+          input.stamp === stamp || (!start && after === "0" && !input.stamp),
+          "Check sync. Records changed during download. Try again.",
+        );
+        const rows: RecordRow[] = [];
+        let bytes = 0;
+        for (let i = start; i < tables.length; i++) {
+          const key = tables[i];
+          const page = await q(
+            "select seq::text as pos,body from " +
+              key +
+              " where shop_id=$1 and seq>$2 order by seq limit $3",
+            [shop, i === start ? after : "0", 3001 - rows.length],
+          );
+          for (const row of page) {
+            bytes += Buffer.byteLength(JSON.stringify(row.body)) + 64;
+            if (rows.length && (bytes > 1200000 || rows.length >= 3000)) {
+              const last = rows.at(-1)!;
+              return {
+                stamp,
+                rows,
+                next: { table: last.table, after: last.pos },
+              };
+            }
+            rows.push({ table: i, pos: row.pos, body: row.body });
+          }
+        }
+        return { stamp, rows, erased, cursor: t.revision, epoch: t.epoch };
       }
       case "download":
         return {
@@ -299,35 +359,43 @@ export async function owner(run: Run, u: Identity, input: RecordRow) {
     }
   });
 }
-export async function schedule(run: Run) {
-  const shops = await run((q) => q("select shop_id from tenants"));
+export async function schedule(
+  run: Run,
+  publish?: (shops: string[]) => Promise<void>,
+) {
+  const shops = (
+    await run((q) => q("select shop_id from tenants order by shop_id"))
+  ).map((x) => String(x.shop_id));
+  if (publish) await publish(shops);
+  else for (const shop of shops) await daily(run, shop);
   await run((q) =>
     q("delete from staging where created_at<now()-interval '24 hours'"),
   );
-  for (const { shop_id: s } of shops)
-    await run(async (q) => {
-      await scope(q, s);
-      await bills(q, s);
-      const prefs = (await q("select body from preferences"))[0]?.body;
-      if (
-        !(
-          await q(
-            "select 1 from backups where created_at>now()-interval '24 hours'",
-          )
-        ).length
-      ) {
-        await backupShop(q, s);
-        await notify(q, s, null, "backup:" + day(), "Backup created");
-        await q(
-          "delete from backups where created_at<now()-$1::int*interval '1 day'",
-          [prefs?.retention || 30],
-        );
-      }
-      for (const a of await q(
-        "select id from announcements where body->>'publish'=$1",
-        [day()],
-      ))
-        await notify(q, s, null, a.id, "Announcement published");
-    });
   return { shops: shops.length };
+}
+export async function daily(run: Run, s: string, date = day()) {
+  await run(async (q) => {
+    await scope(q, s);
+    await bills(q, s, date);
+    const prefs = (await q("select body from preferences"))[0]?.body;
+    if (
+      !(
+        await q(
+          "select 1 from backups where created_at>now()-interval '24 hours'",
+        )
+      ).length
+    ) {
+      await backupShop(q, s);
+      await notify(q, s, null, "backup:" + date, "Backup created");
+      await q(
+        "delete from backups where created_at<now()-$1::int*interval '1 day'",
+        [prefs?.retention || 30],
+      );
+    }
+    for (const a of await q(
+      "select id from announcements where body->>'publish'=$1",
+      [date],
+    ))
+      await notify(q, s, null, a.id, "Announcement published");
+  });
 }

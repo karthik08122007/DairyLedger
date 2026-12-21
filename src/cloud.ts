@@ -1,5 +1,5 @@
 import { type Data, check, now, uid } from "./model";
-import { apply, type Op, type Binding, type Patch } from "./delta";
+import { tables, apply, type Op, type Binding, type Patch } from "./delta";
 import { validate } from "./validate";
 import type { Repository } from "./db";
 import type { Owner } from "./auth";
@@ -128,8 +128,21 @@ export class Replica {
   }
   async download(shop: string, actor: string, owner?: Owner, review = false) {
     const revision = this.db.revision;
-    const res = await api("download", shop);
-    const data = validate(res.data);
+    const copy: Info = Object.fromEntries(tables.map((k) => [k, []]));
+    let next: Info = { table: 0, after: "0" },
+      stamp: string | undefined,
+      res: Info;
+    do {
+      res = await api("page", shop, { ...next, stamp });
+      check(
+        res.stamp && (!stamp || stamp === res.stamp),
+        "Check sync. Try again.",
+      );
+      stamp = res.stamp;
+      for (const row of res.rows) copy[tables[row.table]].push(row.body);
+      next = res.next;
+    } while (next);
+    const data = validate(copy);
     check(data.shops[0].id === shop, "Wrong shop");
     return this.db.save(data, "Download", owner, undefined, {
       binding: {

@@ -15,7 +15,10 @@
           "key": "Strict-Transport-Security",
           "value": "max-age=63072000; includeSubDomains; preload"
         },
-        { "key": "Referrer-Policy", "value": "no-referrer" },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        },
         {
           "key": "X-Content-Type-Options",
           "value": "nosniff"
@@ -36,5 +39,22 @@
       ]
     }
   ],
-  "regions": ["bom1"]
+  "regions": ["bom1"],
+  "functions": {
+    "api/dairy.ts": {
+      "maxDuration": 60
+    },
+    "api/daily.ts": {
+      "maxDuration": 300,
+      "experimentalTriggers": [
+        {
+          "type": "queue/v2beta",
+          "topic": "dairy-daily",
+          "maxConcurrency": 3,
+          "retryAfterSeconds": 90,
+          "maxDeliveries": 5
+        }
+      ]
+    }
+  }
 }

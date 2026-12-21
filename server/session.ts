@@ -215,11 +215,21 @@ export async function handleSession(
       jar.set("access", result.token, 43200);
       return { signedIn: true };
     }
-    await throttle(
-      run,
-      ip + ":account:" + action,
-      action === "factor" ? 60 : 10,
-    );
+    if (action === "login" || action === "register") {
+      await throttle(run, ip + ":account:" + action, 240);
+      const subject = z
+        .string()
+        .trim()
+        .max(320)
+        .parse(body.email)
+        .toLowerCase();
+      await throttle(run, "account:" + action + ":" + subject, 10);
+    } else
+      await throttle(
+        run,
+        ip + ":account:" + action,
+        action === "factor" ? 60 : 10,
+      );
     return account(jar, body);
   }
   let token = jar.get("access");

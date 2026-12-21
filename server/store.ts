@@ -18,15 +18,22 @@ export type Identity = {
   name: string;
   authenticatedAt?: number;
 };
-export async function scope(q: SQL, shop: string, user?: Identity) {
+export async function scope(
+  q: SQL,
+  shop: string,
+  user?: Identity,
+  shared = false,
+) {
   await q(
     "select set_config('dairy.shop',$1,true),set_config('dairy.actor',$2,true),set_config('dairy.device',$3,true),set_config('dairy.service',$4,true)",
     [shop, user?.actor || "", user?.device || "", user ? "no" : "yes"],
   );
   await q("set local role dairy_runtime");
-  const [t] = await q("select * from tenants where shop_id=$1 for update", [
-    shop,
-  ]);
+  const [t] = await q(
+    "select * from tenants where shop_id=$1 " +
+      (shared ? "for share" : "for update"),
+    [shop],
+  );
   check(t, "Access denied");
   return t;
 }
@@ -89,12 +96,17 @@ export async function event(
   );
   return t.revision as number;
 }
-export async function enroll(q: SQL, u: Identity, shop: string) {
+export async function enroll(
+  q: SQL,
+  u: Identity,
+  shop: string,
+  shared = false,
+) {
   await q(
     "insert into owner_devices(shop_id,actor,session,name) select shop_id,actor,$3,$4 from shop_memberships where shop_id=$1 and actor=$2 and role='owner' on conflict(shop_id,session) do update set last_seen=now()",
     [shop, u.actor, u.device, u.name],
   );
-  return scope(q, shop, u);
+  return scope(q, shop, u, shared);
 }
 export async function migrate(q: SQL, u: Identity, input: unknown) {
   const data = validate(input),

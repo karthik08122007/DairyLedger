@@ -2,8 +2,12 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { handleSession, sessionCookies } from "./session.js";
 import { schedule } from "./service.js";
 import { type Run } from "./store.js";
-import { dispatch } from "./push.js";
-export function handler(run: Run, local = false) {
+
+export function handler(
+  run: Run,
+  local = false,
+  publish?: (shops: string[]) => Promise<void>,
+) {
   return async (
     req: IncomingMessage & { body?: unknown },
     res: ServerResponse,
@@ -22,8 +26,7 @@ export function handler(run: Run, local = false) {
         process.env.CRON_SECRET &&
         token === process.env.CRON_SECRET
       ) {
-        const result = await schedule(run);
-        return send(200, { ...result, push: await dispatch(run) });
+        return send(200, await schedule(run, publish));
       }
       if (
         req.method !== "POST" ||

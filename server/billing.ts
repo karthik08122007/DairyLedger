@@ -95,6 +95,9 @@ export async function bills(q: SQL, shop: string, today = day()) {
   const settings =
     (await q("select body from preferences where shop_id=$1", [shop]))[0]
       ?.body || {};
+  const settled: string[] = [];
+  const drafts: RecordRow[] = [];
+  const messages: RecordRow[] = [];
   let count = 0;
   for (const c of d.customers) {
     const periods = new Map<string, string[]>();
@@ -139,21 +142,7 @@ export async function bills(q: SQL, shop: string, today = day()) {
       };
       const previous = old.get(key),
         version = (previous?.version || 0) + 1;
-      const issued = await q(
-        "insert into bills(shop_id,key,version,body) select $1,$2,$3,$4::jsonb where not exists(select 1 from bills where shop_id=$1 and key=$2 and version=$3-1 and body=$4::jsonb) on conflict do nothing returning id",
-        [shop, key, version, JSON.stringify(body)],
-      );
-      if (issued.length) {
-        count++;
-        for (const id of [null, c.id])
-          await notify(
-            q,
-            shop,
-            id,
-            issued[0].id,
-            (previous ? "Updated bill" : "Bill ready") + " · " + a + " – " + b,
-          );
-      }
+      drafts.push({ key, version, body });
     }
     const due = r.due(c.id),
       n = r.bal(c.id);
@@ -177,12 +166,43 @@ export async function bills(q: SQL, shop: string, today = day()) {
           "Payment due · " + money(n),
         );
     }
-    if (n <= 0)
-      await q(
-        "update messages set body=body||'{\"settled\":true}' where shop_id=$1 and customer_id=$2 and key like '%:due:%' and body->>'settled' is null",
-        [shop, c.id],
-      );
+    if (n <= 0) settled.push(c.id);
   }
+  if (settled.length)
+    await q(
+      `update messages set body=body||'{"settled":true}' where shop_id=$1 and customer_id=any($2::uuid[]) and key like '%:due:%' and body->>'settled' is null`,
+      [shop, settled],
+    );
+  for (let i = 0; i < drafts.length; i += 250) {
+    const issued = await q(
+      `insert into bills(shop_id,key,version,body)
+    select $1,d.key,d.version,d.body from jsonb_to_recordset($2::jsonb) as d(key text, version int, body jsonb)
+    where not exists(select 1 from bills b where b.shop_id=$1 and b.key=d.key and b.version=d.version-1 and b.body=d.body)
+    on conflict do nothing returning id,version,body`,
+      [shop, JSON.stringify(drafts.slice(i, i + 250))],
+    );
+    count += issued.length;
+    for (const { id, version, body } of issued)
+      for (const customer of [null, body.customer]) {
+        messages.push({
+          key: (customer || "owner") + ":" + id,
+          body: {
+            customer,
+            text:
+              (version > 1 ? "Updated bill" : "Bill ready") +
+              " · " +
+              body.a +
+              " – " +
+              body.b,
+          },
+        });
+      }
+  }
+  if (messages.length)
+    await q(
+      "insert into messages(shop_id,key,body) select $1,m.key,m.body from jsonb_to_recordset($2::jsonb) as m(key text,body jsonb) on conflict do nothing",
+      [shop, JSON.stringify(messages)],
+    );
   return count;
 }
 export async function respond(
