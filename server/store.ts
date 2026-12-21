@@ -136,6 +136,7 @@ export async function sync(
   ops: Op[],
   cursor: number,
   epoch: string,
+  current?: { data?: Data },
 ) {
   const shop = t.shop_id;
   check(
@@ -193,9 +194,10 @@ export async function sync(
         diff(data, next),
         op.id,
       );
-      data = next;
-      ack.push(op.id);
       await q("release savepoint operation_write");
+      data = next;
+      if (current) current.data = next;
+      ack.push(op.id);
     } catch (err) {
       await q("rollback to savepoint operation_write");
       if ((err as RecordRow).code && !(err as RecordRow).code.startsWith("23"))

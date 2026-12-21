@@ -5,7 +5,7 @@ import type { Repository } from "./db";
 import type { Owner } from "./auth";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- heterogeneous API envelopes
 export type Info = Record<string, any>;
-export async function call(body: Info, token = ""): Promise<Info> {
+export async function call(body: Info, token = "", attempt = 0): Promise<Info> {
   const r = await fetch("/api/dairy", {
     method: "POST",
     cache: "no-store",
@@ -21,6 +21,17 @@ export async function call(body: Info, token = ""): Promise<Info> {
   if (!r.headers.get("content-type")?.includes("application/json"))
     throw Error("Cloud unavailable. Local billing is available.");
   const result = await r.json();
+  if (
+    r.status === 503 &&
+    result.busy === true &&
+    attempt < 2 &&
+    ["sync", "page", "info", "view", "list"].includes(body.action)
+  ) {
+    await new Promise((resolve) =>
+      setTimeout(resolve, 1000 * 2 ** attempt + Math.random() * 1000),
+    );
+    return call(body, token, attempt + 1);
+  }
   check(r.ok, result.error || "Request failed");
   return result;
 }

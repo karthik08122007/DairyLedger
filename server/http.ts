@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { handleSession, sessionCookies } from "./session.js";
+import { Busy } from "./capacity.js";
 import { schedule } from "./service.js";
 import { type Run } from "./store.js";
 
@@ -79,9 +80,16 @@ export function handler(
         ),
       );
     } catch (error) {
+      if (error instanceof Busy) {
+        res.setHeader("Retry-After", "1");
+        return send(503, {
+          busy: true,
+          error: "Service busy. Try again shortly.",
+        });
+      }
       const message = error instanceof Error ? error.message : "";
       const known =
-        /^(Access denied|Verify |Link expired|Invalid credentials|Sign in again|Already reported|Cloud shop differs|Check |Try again|Cannot register|Transaction already|Cloud restored|Add a response|Issue unavailable|Inactive account|Invalid backup|Use a manual)/;
+        /^(Choose a different password|Access denied|Verify |Link expired|Invalid credentials|Sign in again|Already reported|Cloud shop differs|Check |Try again|Cannot register|Transaction already|Cloud restored|Add a response|Issue unavailable|Inactive account|Invalid backup|Use a manual)/;
       console.warn(
         "DairyLedger request failed",
         error instanceof Error ? error.name : "request",

@@ -1,6 +1,6 @@
 import { tables } from "../src/delta.js";
 import { z } from "zod";
-import { day, check } from "../src/model.js";
+import { type Data, day, check } from "../src/model.js";
 import {
   type Run,
   type RecordRow,
@@ -220,6 +220,7 @@ export async function owner(run: Run, u: Identity, input: RecordRow) {
               "Check sync. This ledger was permanently deleted.",
             );
         }
+        const current: { data?: Data } = {};
         const result = await sync(
           q,
           u,
@@ -227,14 +228,19 @@ export async function owner(run: Run, u: Identity, input: RecordRow) {
           ops,
           z.number().int().min(0).parse(input.cursor),
           input.epoch,
+          current,
         );
         if (ops.length && result.ack.length) {
           for (const op of ops.filter((o) => result.ack.includes(o.id)))
             for (const p of op.patch.payments || [])
               if (p.customer)
                 await notify(q, shop, p.customer, p.id, "Payment recorded");
-          if ((await q("select 1 from bills limit 1")).length)
-            await bills(q, shop);
+          if (
+            current.data &&
+            (await q("select 1 from bills where shop_id=$1 limit 1", [shop]))
+              .length
+          )
+            await bills(q, shop, day(), current.data);
         }
         return result;
       }
@@ -376,7 +382,8 @@ export async function schedule(
 export async function daily(run: Run, s: string, date = day()) {
   await run(async (q) => {
     await scope(q, s);
-    await bills(q, s, date);
+    const ledger = await load(q, s);
+    await bills(q, s, date, ledger);
     const prefs = (await q("select body from preferences"))[0]?.body;
     if (
       !(
@@ -385,7 +392,7 @@ export async function daily(run: Run, s: string, date = day()) {
         )
       ).length
     ) {
-      await backupShop(q, s);
+      await backupShop(q, s, ledger);
       await notify(q, s, null, "backup:" + date, "Backup created");
       await q(
         "delete from backups where created_at<now()-$1::int*interval '1 day'",

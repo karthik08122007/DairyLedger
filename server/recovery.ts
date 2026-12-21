@@ -1,6 +1,6 @@
 import { validate } from "../src/validate.js";
 import { tables, summary } from "../src/delta.js";
-import { check, uid, now } from "../src/model.js";
+import { type Data, check, uid, now } from "../src/model.js";
 import { load, write, type SQL } from "./store.js";
 import { digest } from "./portal.js";
 const ancillary = [
@@ -32,17 +32,17 @@ function canonical(v: unknown): string {
     );
   return JSON.stringify(v);
 }
-async function snapshot(q: SQL, shop: string) {
+async function snapshot(q: SQL, shop: string, ledger?: Data) {
   const extra: Record<string, unknown[]> = {};
   for (const table of ancillary)
     extra[table] = await q(
       "select * from " + table + " where shop_id=$1 order by seq",
       [shop],
     );
-  return { v: 1, data: validate(await load(q, shop)), extra };
+  return { v: 1, data: validate(ledger ?? (await load(q, shop))), extra };
 }
-export async function backupShop(q: SQL, shop: string) {
-  const copy = await snapshot(q, shop),
+export async function backupShop(q: SQL, shop: string, ledger?: Data) {
+  const copy = await snapshot(q, shop, ledger),
     id = uid();
   await q("insert into backups(shop_id,id,body) values($1,$2,$3)", [
     shop,

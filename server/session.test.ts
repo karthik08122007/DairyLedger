@@ -125,3 +125,33 @@ test("PKCE verifier stays in a server-managed cookie through recovery", async ()
     ),
   ).toBe(true);
 });
+
+test("new passwords are checked by prefix before registration, including padding and outages", async () => {
+  const { createHash } = await import("node:crypto");
+  const password = "example-credential-test";
+  const digest = createHash("sha1")
+    .update(password)
+    .digest("hex")
+    .toUpperCase();
+  const { screenNewPassword } = await import("./password.js");
+  let count = 5;
+  vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
+    expect(url).toBe(
+      "https://api.pwnedpasswords.com/range/" + digest.slice(0, 5),
+    );
+    expect(options.body).toBeUndefined();
+    expect(options.headers).toMatchObject({ "Add-Padding": "true" });
+    return new Response(digest.slice(5) + ":" + count);
+  });
+  const result = await post({
+    action: "register",
+    email: "test@example.test",
+    password,
+  });
+  expect(result.status).toBe(400);
+  expect(result.body.error).toMatch(/known data breach/);
+  count = 0;
+  expect(await screenNewPassword(password)).toBe(password);
+  vi.stubGlobal("fetch", async () => new Response("", { status: 503 }));
+  await expect(screenNewPassword(password)).rejects.toThrow("unavailable");
+});

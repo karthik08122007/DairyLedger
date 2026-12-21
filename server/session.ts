@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createClient, type Session } from "@supabase/supabase-js";
 import { z } from "zod";
 import { check } from "../src/model.js";
+import { screenNewPassword } from "./password.js";
 import { throttle } from "./auth.js";
 import { request } from "./service.js";
 import type { Run, RecordRow } from "./store.js";
@@ -115,7 +116,7 @@ async function account(jar: Jar, input: RecordRow) {
           : input.action === "register"
             ? await auth.signUp({
                 email: email(),
-                password: password(),
+                password: await screenNewPassword(password()),
                 options: { emailRedirectTo: redirectTo },
               })
             : input.action === "code"
@@ -189,7 +190,8 @@ async function account(jar: Jar, input: RecordRow) {
   }
   check(input.action === "newPassword", "Access denied");
   check(
-    !(await auth.updateUser({ password: password() })).error,
+    !(await auth.updateUser({ password: await screenNewPassword(password()) }))
+      .error,
     "Check password and retry",
   );
   return {};

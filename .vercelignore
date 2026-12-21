@@ -9,6 +9,7 @@ supabase/.temp
 *.zip
 test-results
 browser
+bench
 server-build
 playwright.config.ts
 hosted-test-output

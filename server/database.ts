@@ -1,4 +1,5 @@
 import { attachDatabasePool } from "@vercel/functions";
+import { bounded, Busy } from "./capacity.js";
 import { Pool } from "pg";
 import type { Run } from "./store.js";
 for (const key of [
@@ -24,8 +25,15 @@ const pool = new Pool({
   idleTimeoutMillis: 10000,
 });
 attachDatabasePool(pool);
-export const run: Run = async (fn) => {
-  const db = await pool.connect();
+const transaction: Run = async (fn) => {
+  const db = await pool.connect().catch((error) => {
+    if (
+      error.code === "53300" ||
+      /timeout exceeded when trying to connect/.test(error.message)
+    )
+      throw new Busy();
+    throw error;
+  });
   try {
     await db.query("begin");
     await db.query("set local search_path=dairy,pg_catalog");
@@ -41,3 +49,5 @@ export const run: Run = async (fn) => {
     db.release();
   }
 };
+
+export const run = bounded(transaction);

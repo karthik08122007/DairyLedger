@@ -17,6 +17,26 @@ export async function localDb(path?: string) {
     await db.exec(
       readFileSync("supabase/migrations/202612190002_server.sql", "utf8"),
     );
+  if (
+    !(
+      await db.query<{ idx: string | null }>(
+        "select to_regclass('dairy.portal_sessions_link_idx') as idx",
+      )
+    ).rows[0]?.idx
+  )
+    await db.exec(
+      readFileSync("supabase/migrations/202612210003_scale.sql", "utf8"),
+    );
+  if (
+    !(
+      await db.query(
+        "select 1 from pg_proc where pronamespace='dairy'::regnamespace and proname='authorized_shop'",
+      )
+    ).rows.length
+  )
+    await db.exec(
+      readFileSync("supabase/migrations/202612210004_scope.sql", "utf8"),
+    );
   const run: Run = (fn) =>
     db.transaction(async (tx) => {
       await tx.exec("set local search_path=dairy,public");

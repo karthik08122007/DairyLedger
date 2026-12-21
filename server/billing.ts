@@ -78,8 +78,13 @@ export function statement(
     lines,
   };
 }
-export async function bills(q: SQL, shop: string, today = day()) {
-  const d = await load(q, shop),
+export async function bills(
+  q: SQL,
+  shop: string,
+  today = day(),
+  snapshot?: Data,
+) {
+  const d = snapshot ?? (await load(q, shop)),
     r = report(d),
     y = shift(today, -1),
     m = month(shift(month(today)[0], -1));

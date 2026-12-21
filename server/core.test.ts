@@ -70,6 +70,27 @@ test("RLS for two identities and identical serials", async () => {
     "Access denied",
   );
 });
+test("tenant write checks reject another shop and revoked devices lose access", async () => {
+  const a = fixture(),
+    b = fixture();
+  for (const x of [a, b]) await pg.run((q) => migrate(q, x.u, x.d));
+  await expect(
+    pg.run(async (q) => {
+      await scope(q, a.s, a.u);
+      await q("insert into notifications(shop_id,body) values($1,'{}')", [b.s]);
+    }),
+  ).rejects.toThrow(/row-level security/);
+  await pg.run(async (q) => {
+    await scope(q, a.s, a.u);
+    await q("update owner_devices set revoked=true where session=$1", [
+      a.u.device,
+    ]);
+    expect(await q("select id from customers")).toHaveLength(0);
+  });
+  await expect(pg.run((q) => scope(q, a.s, a.u))).rejects.toThrow(
+    "Access denied",
+  );
+});
 test("migration repeat, concurrent offline payments, replay and serial review", async () => {
   const { u, d, c, p, s } = fixture(150);
   const extra = add(d, 151, "past", 2000);
