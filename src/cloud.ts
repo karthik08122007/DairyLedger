@@ -16,7 +16,11 @@ export async function call(body: Info, token = "", attempt = 0): Promise<Info> {
       ...(token ? { Authorization: "Bearer " + token } : {}),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(45000),
+    signal: AbortSignal.timeout(
+      ["restore", "backup", "bill", "eraseLedger"].includes(body.action)
+        ? 305000
+        : 45000,
+    ),
   });
   if (!r.headers.get("content-type")?.includes("application/json"))
     throw Error("Cloud unavailable. Local billing is available.");
@@ -201,7 +205,7 @@ export class Replica {
       if (conflict) throw Error(conflict);
       if (pending > queue.length) {
         // Only remove acknowledged work. Pull after the ordered queue has drained.
-        await this.db.table("pending").where("id").anyOf(ack).delete();
+        await this.db.acknowledge(binding, binding, ack, revision);
         return { again: true };
       }
       const next = {
@@ -209,21 +213,19 @@ export class Replica {
         last: now(),
         cursor: changes.at(-1)?.revision ?? binding.cursor,
       };
-      if (!changes.length && !ack.length) {
-        await this.db.table("cloud").update(binding.shop, { last: next.last });
-        return;
+      if (changes.every((c) => ack.includes(c.operation))) {
+        await this.db.acknowledge(binding, next, ack, revision);
+        return { again: more };
       }
       let result = d;
       for (const change of changes)
         if (!ack.includes(change.operation))
           result = apply(result, change.patch);
-      const data = await this.db.save(
-        validate(result),
-        "Pull",
-        undefined,
-        undefined,
-        { binding: next, ack, revision },
-      );
+      const data = await this.db.save(validate(result), "Pull", undefined, d, {
+        binding: next,
+        ack,
+        revision,
+      });
       return { data, again: more };
     } catch (e) {
       for (const op of queue)

@@ -1,4 +1,10 @@
-import { CloudContext, CloudStatus, CloudPage, useReplica } from "./CloudUI";
+import {
+  CloudNotice,
+  CloudContext,
+  CloudStatus,
+  CloudPage,
+  useReplica,
+} from "./CloudUI";
 import { Back, useNavigation } from "./navigation";
 import { Portal } from "./Portal";
 import { useState, useRef, useEffect, useMemo } from "react";
@@ -20,7 +26,7 @@ import {
   Menu,
 } from "lucide-react";
 import { row, day, date, reverse, type Data } from "./model";
-import { report } from "./report";
+import { report, reuseHistory } from "./report";
 import { Start, Brand } from "./start";
 import { db, waiting, updateApp, Settings, Pricing } from "./Settings";
 import { Context, type Session, demo, switchMode, safe } from "./ui";
@@ -158,7 +164,9 @@ function App() {
             ]),
           ) as Data),
         op = change(x);
-      set(await db.save(x, action, owner, replace ? undefined : d));
+      const saved = await db.save(x, action, owner, replace ? undefined : d);
+      if (!replace) reuseHistory(d, saved, r.all);
+      set(saved);
       N({ text: action, undo: op && !edit ? op : undefined });
       after?.();
     } catch (e) {
@@ -221,6 +229,7 @@ function App() {
             </button>
           </header>
           <div className="body">
+            <CloudNotice />
             {update && (
               <button
                 onClick={() =>

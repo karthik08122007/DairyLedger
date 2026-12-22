@@ -37,6 +37,16 @@ export async function localDb(path?: string) {
     await db.exec(
       readFileSync("supabase/migrations/202612210004_scope.sql", "utf8"),
     );
+  if (
+    !(
+      await db.query(
+        "select 1 from pg_class where relnamespace='dairy'::regnamespace and relname='backup_blocks'",
+      )
+    ).rows.length
+  )
+    await db.exec(
+      readFileSync("supabase/migrations/202612220005_reliability.sql", "utf8"),
+    );
   const run: Run = (fn) =>
     db.transaction(async (tx) => {
       await tx.exec("set local search_path=dairy,public");

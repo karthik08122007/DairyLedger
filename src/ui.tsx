@@ -44,15 +44,19 @@ export function switchMode() {
 }
 export function safe(error: unknown) {
   alert(
-    error instanceof Error && error.name !== "ZodError"
-      ? error.message
-      : "Invalid data. Check fields, amounts and mobile numbers.",
+    error instanceof Error && error.name === "QuotaExceededError"
+      ? "Storage full. This change was not saved. Free space without clearing DairyLedger data and retry."
+      : error instanceof Error && error.name !== "ZodError"
+        ? error.message
+        : "Invalid data. Check fields, amounts and mobile numbers.",
   );
 }
-export function download(filename: string, text: string) {
+export function download(filename: string, text: string | Blob) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(
-    new Blob([text], { type: "text/plain;charset=utf-8" }),
+    text instanceof Blob
+      ? text
+      : new Blob([text], { type: "text/plain;charset=utf-8" }),
   );
   a.download = filename;
   a.click();

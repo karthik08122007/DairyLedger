@@ -1,3 +1,4 @@
+import { pruneBlocks } from "./blocks.js";
 import { tables } from "../src/delta.js";
 import { z } from "zod";
 import { type Data, day, check } from "../src/model.js";
@@ -220,7 +221,11 @@ export async function owner(run: Run, u: Identity, input: RecordRow) {
               "Check sync. This ledger was permanently deleted.",
             );
         }
-        const current: { data?: Data } = {};
+        const current: {
+          data?: Data;
+          accounts?: Set<string>;
+          added?: string[];
+        } = {};
         const result = await sync(
           q,
           u,
@@ -230,17 +235,23 @@ export async function owner(run: Run, u: Identity, input: RecordRow) {
           input.epoch,
           current,
         );
-        if (ops.length && result.ack.length) {
-          for (const op of ops.filter((o) => result.ack.includes(o.id)))
+        if (current.added?.length) {
+          for (const op of ops.filter((o) => current.added?.includes(o.id)))
             for (const p of op.patch.payments || [])
               if (p.customer)
                 await notify(q, shop, p.customer, p.id, "Payment recorded");
           if (
-            current.data &&
+            (current.data || current.accounts?.size) &&
             (await q("select 1 from bills where shop_id=$1 limit 1", [shop]))
               .length
           )
-            await bills(q, shop, day(), current.data);
+            await bills(
+              q,
+              shop,
+              day(),
+              current.data,
+              current.accounts ? [...current.accounts] : undefined,
+            );
         }
         return result;
       }
@@ -262,8 +273,14 @@ export async function owner(run: Run, u: Identity, input: RecordRow) {
           messages: await q(
             "select id,body from messages where customer_id is null order by seq desc limit 100",
           ),
+          backupFailure: (
+            await q(
+              "select body->>'failedAt' as failed from operations where shop_id=$1 and key='daily-backup-status'",
+              [shop],
+            )
+          )[0]?.failed,
           backups: await q(
-            "select id,created_at,body->'summary' as summary from backups order by seq desc",
+            "select id,created_at,body->>'version' as version,body->'summary' as summary from backups order by seq desc",
           ),
           prefs: (await q("select body from preferences"))[0]?.body,
           announcements: await q(
@@ -380,29 +397,45 @@ export async function schedule(
   return { shops: shops.length };
 }
 export async function daily(run: Run, s: string, date = day()) {
-  await run(async (q) => {
-    await scope(q, s);
-    const ledger = await load(q, s);
-    await bills(q, s, date, ledger);
-    const prefs = (await q("select body from preferences"))[0]?.body;
-    if (
-      !(
+  try {
+    await run(async (q) => {
+      await scope(q, s);
+      await bills(q, s, date);
+      const prefs = (await q("select body from preferences"))[0]?.body;
+      if (
+        !(
+          await q(
+            "select 1 from backups where shop_id=$1 and created_at>=($2::date::timestamp at time zone 'Asia/Kolkata')",
+            [s, date],
+          )
+        ).length
+      ) {
+        await backupShop(q, s);
+        await notify(q, s, null, "backup:" + date, "Backup created");
         await q(
-          "select 1 from backups where created_at>now()-interval '24 hours'",
-        )
-      ).length
-    ) {
-      await backupShop(q, s, ledger);
-      await notify(q, s, null, "backup:" + date, "Backup created");
+          "delete from backups where created_at<now()-$1::int*interval '1 day'",
+          [prefs?.retention || 30],
+        );
+        await pruneBlocks(q, s);
+      }
+      for (const a of await q(
+        "select id from announcements where body->>'publish'=$1",
+        [date],
+      ))
+        await notify(q, s, null, a.id, "Announcement published");
       await q(
-        "delete from backups where created_at<now()-$1::int*interval '1 day'",
-        [prefs?.retention || 30],
+        "delete from operations where shop_id=$1 and key='daily-backup-status'",
+        [s],
       );
-    }
-    for (const a of await q(
-      "select id from announcements where body->>'publish'=$1",
-      [date],
-    ))
-      await notify(q, s, null, a.id, "Announcement published");
-  });
+    });
+  } catch (error) {
+    await run(async (q) => {
+      await scope(q, s);
+      await q(
+        "insert into operations(shop_id,key,body) values($1,'daily-backup-status',jsonb_build_object('failedAt',now())) on conflict(shop_id,key) do update set body=excluded.body",
+        [s],
+      );
+    }).catch(() => {});
+    throw error;
+  }
 }

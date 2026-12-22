@@ -3,8 +3,9 @@ import Dexie from "dexie";
 import { erasePlan } from "./erase";
 import { type Data, schema, check, uid, now, audit } from "./model";
 import { verify, type Owner } from "./auth";
+import { checkBalances } from "./health";
 import { validate } from "./validate";
-export { validate, backup, unpack } from "./validate";
+export { validate, backup, backupFile, unpack } from "./validate";
 const keys = Object.keys(schema.shape) as (keyof Data)[];
 export const stores = Object.fromEntries(
   keys.map((k) => [k, "id,shop_id,customer,no,date,sale,product,archived,ref"]),
@@ -130,6 +131,34 @@ export class Repository extends Dexie {
     });
     this.revision++;
   }
+  // A confirmation for our own operations only advances the cursor and queue.
+  async acknowledge(
+    previous: Binding,
+    next: Binding,
+    ack: string[],
+    revision: number,
+  ) {
+    await this.transaction(
+      "rw",
+      [this.table("owners"), this.table("cloud"), this.table("pending")],
+      async () => {
+        const owner = await this.owner(),
+          bound = await this.table<Binding>("cloud").get(previous.shop);
+        check(
+          owner?.id === previous.shop &&
+            owner.revision === revision &&
+            bound?.actor === previous.actor &&
+            bound.device === previous.device &&
+            bound.epoch === previous.epoch &&
+            bound.cursor === previous.cursor,
+          "Records changed. Sync again.",
+        );
+        if (ack.length)
+          await this.table("pending").where("id").anyOf(ack).delete();
+        await this.table("cloud").put(next);
+      },
+    );
+  }
   async save(
     d: Data,
     action: string,
@@ -143,6 +172,7 @@ export class Repository extends Dexie {
     },
   ) {
     if (!remote) audit(d, action);
+    if (before && !remote) checkBalances(d, before);
     const data = before ? d : validate(d),
       revision = remote?.revision ?? this.revision;
     // Financial history is append-only. Compare only stores permitting edits.

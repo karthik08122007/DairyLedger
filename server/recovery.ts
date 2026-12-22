@@ -1,17 +1,19 @@
 import { validate } from "../src/validate.js";
 import { tables, summary } from "../src/delta.js";
-import { type Data, check, uid, now } from "../src/model.js";
+import { type Data, check, now } from "../src/model.js";
 import { load, write, type SQL } from "./store.js";
 import { digest } from "./portal.js";
-const ancillary = [
-  "bills",
-  "complaints",
-  "messages",
-  "announcements",
-  "preferences",
-  "security_log",
-  "conflicts",
-];
+import {
+  ancillary,
+  saveBlocks,
+  verifyBlocks,
+  restoreBlocks,
+  restorePlan,
+  materialize,
+  repack,
+  pruneBlocks,
+  fields as extraFields,
+} from "./blocks.js";
 function canonical(v: unknown): string {
   if (v instanceof Date) return JSON.stringify(v.toISOString());
   if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
@@ -41,20 +43,7 @@ async function snapshot(q: SQL, shop: string, ledger?: Data) {
     );
   return { v: 1, data: validate(ledger ?? (await load(q, shop))), extra };
 }
-export async function backupShop(q: SQL, shop: string, ledger?: Data) {
-  const copy = await snapshot(q, shop, ledger),
-    id = uid();
-  await q("insert into backups(shop_id,id,body) values($1,$2,$3)", [
-    shop,
-    id,
-    JSON.stringify({
-      copy,
-      hash: digest(canonical(copy)),
-      summary: summary(copy.data),
-    }),
-  ]);
-  return id;
-}
+export const backupShop = saveBlocks;
 export async function restoreShop(
   q: SQL,
   shop: string,
@@ -65,19 +54,35 @@ export async function restoreShop(
     id,
     shop,
   ]);
-  check(
-    b && b.body.copy.v === 1 && b.body.hash === digest(canonical(b.body.copy)),
-    "Invalid backup",
-  );
-  const { copy } = b.body,
-    data = validate(copy.data);
-  check(data.shops[0].id === shop, "Wrong shop");
+  const blocks = b?.body.version === 2;
   const deleted = await removed(q, shop);
-  check(
-    !data.customers.some((c) => deleted.includes(c.id)),
-    "Invalid backup contains deleted customer",
-  );
+  if (blocks) {
+    await verifyBlocks(q, shop, b.body);
+    const prior = await q(
+      "select 1 from backup_blocks b cross join lateral jsonb_array_elements(b.payload) c where b.shop_id=$1 and hash=any($2::text[]) and c->>'id'=any($3::text[]) limit 1",
+      [shop, b.body.parts.customers, deleted],
+    );
+    check(!prior.length, "Invalid backup contains deleted customer");
+  } else {
+    check(
+      b &&
+        b.body.copy?.v === 1 &&
+        b.body.hash === digest(canonical(b.body.copy)),
+      "Invalid backup",
+    );
+    const { copy } = b.body,
+      data = validate(copy.data);
+    check(data.shops[0].id === shop, "Wrong shop");
+
+    check(
+      !data.customers.some((c) => deleted.includes(c.id)),
+      "Invalid backup contains deleted customer",
+    );
+  }
   const before = await backupShop(q, shop);
+  const keep = blocks
+    ? await restorePlan(q, shop, b.body, before)
+    : new Map<string, number>();
   for (const table of [
     "portal_sessions",
     "links",
@@ -86,42 +91,49 @@ export async function restoreShop(
     "changes",
     ...ancillary,
     ...tables.slice().reverse(),
-  ])
-    await q("delete from " + table + " where shop_id=$1", [shop]);
-  await write(q, shop, data);
-  for (const table of ancillary) {
-    const rows = copy.extra[table];
-    check(
-      rows.every((x: { shop_id: string }) => x.shop_id === shop),
-      "Foreign record",
-    );
-    const fields =
-      "shop_id,id,seq,created_at,body" +
-      (table === "bills"
-        ? ",key,version"
-        : table === "complaints"
-          ? ",key,state"
-          : table === "messages"
-            ? ",key"
-            : "");
-    if (rows.length)
+  ]) {
+    const count = keep.get(table);
+    if (count)
       await q(
-        "insert into " +
+        "delete from " +
           table +
-          " (" +
-          fields +
-          ") overriding system value select " +
-          fields +
-          " from jsonb_populate_recordset(null::" +
+          " where shop_id=$1 and seq >= (select seq from " +
           table +
-          ",$1)",
-        [JSON.stringify(rows)],
+          " where shop_id=$1 order by seq offset $2 limit 1)",
+        [shop, count * 512],
       );
+    else await q("delete from " + table + " where shop_id=$1", [shop]);
   }
-  check(
-    canonical(await snapshot(q, shop)) === canonical(copy),
-    "Verification failed",
-  );
+  if (blocks) await restoreBlocks(q, shop, b.body, keep);
+  else {
+    const copy = b.body.copy;
+    await write(q, shop, validate(copy.data));
+    for (const table of ancillary) {
+      const rows = copy.extra[table];
+      check(
+        rows.every((x: { shop_id: string }) => x.shop_id === shop),
+        "Foreign record",
+      );
+      const fields = extraFields(table);
+      if (rows.length)
+        await q(
+          "insert into " +
+            table +
+            " (" +
+            fields +
+            ") overriding system value select " +
+            fields +
+            " from jsonb_populate_recordset(null::" +
+            table +
+            ",$1)",
+          [JSON.stringify(rows)],
+        );
+    }
+    check(
+      canonical(await snapshot(q, shop)) === canonical(copy),
+      "Verification failed",
+    );
+  }
   await q(
     "update tenants set epoch=gen_random_uuid(),revision=0 where shop_id=$1",
     [shop],
@@ -209,9 +221,10 @@ export async function eraseLedger(
   for (const x of await q("select id,body from backups where shop_id=$1", [
     shop,
   ])) {
-    const copy = x.body.copy;
+    const blocks = x.body.version === 2;
+    const copy = blocks ? await materialize(q, shop, x.body) : x.body.copy;
     check(
-      copy?.v === 1 && digest(canonical(copy)) === x.body.hash,
+      copy?.v === 1 && (blocks || digest(canonical(copy)) === x.body.hash),
       "Invalid backup",
     );
     const prior = erasePlan(validate(copy.data), id);
@@ -221,13 +234,18 @@ export async function eraseLedger(
     await q("update backups set body=$3 where shop_id=$1 and id=$2", [
       shop,
       x.id,
-      JSON.stringify({
-        copy,
-        hash: digest(canonical(copy)),
-        summary: summary(copy.data),
-      }),
+      JSON.stringify(
+        blocks
+          ? await repack(q, shop, copy, summary(copy.data))
+          : {
+              copy,
+              hash: digest(canonical(copy)),
+              summary: summary(copy.data),
+            },
+      ),
     ]);
   }
+  await pruneBlocks(q, shop);
   await q(
     "delete from messages where shop_id=$1 and (customer_id=$2 or key in (select 'owner:'||id from bills where shop_id=$1 and customer_id=$2) or exists(select 1 from complaints c where c.shop_id=$1 and c.customer_id=$2 and strpos(messages.body->>'text',c.body->>'reference')>0))",
     [shop, id],

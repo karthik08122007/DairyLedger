@@ -1,6 +1,6 @@
-import { type Data, schema, check, item, sum, now, names } from "./model.js";
+import { checkBalances } from "./health.js";
+import { type Data, schema, check, now, names } from "./model.js";
 
-import { report } from "./report.js";
 const keys = Object.keys(schema.shape) as (keyof Data)[];
 export function validate(raw: unknown) {
   const d = schema.parse(raw),
@@ -49,40 +49,7 @@ export function validate(raw: unknown) {
     d.serial_assignments.length === ids.size &&
       d.invoices.every((i) => ids.has(i.customer)),
   );
-  const refs = new Set(d.ledger_entries.map((e) => e.ref)),
-    sales = new Set(d.sales.map((s) => s.id));
-  check(refs.size === d.ledger_entries.length);
-  for (const r of [...d.sales, ...d.payments, ...d.adjustments])
-    check(refs.has(r.id));
-  for (const l of d.sale_items) {
-    const v = item(l.product, l.rate, l.input, l.byMoney);
-    check(
-      products.has(l.product) &&
-        sales.has(l.sale) &&
-        v.amount === l.amount &&
-        v.quantity === l.quantity,
-    );
-  }
-  const r = report(d);
-  for (const e of r.all) {
-    check(
-      (e.customer ? ids.has(e.customer) : e.total && e.total === e.paid) &&
-        e.amount === e.total - e.paid + e.adj &&
-        e.total === sum(e.lines, (l) => l.amount),
-    );
-    check(
-      e.adj
-        ? !e.total && !e.paid
-        : (e.total || e.paid) && (!e.total || e.paid <= e.total),
-    );
-  }
-  const ledger = new Map(d.ledger_entries.map((e) => [e.ref, e]));
-  for (const x of [...d.sales, ...d.payments, ...d.adjustments]) {
-    const e = ledger.get(x.id)!;
-    check(e.customer === x.customer && e.date === x.date);
-  }
-  for (const p of d.payments)
-    check(p.sale === (sales.has(p.id) ? p.id : undefined));
+  const refs = checkBalances(d);
   const voids = new Set();
   for (const a of d.audit_logs) {
     check(a.actor === shop && (!a.customer || ids.has(a.customer)));
@@ -98,6 +65,27 @@ export function validate(raw: unknown) {
 }
 export function backup(d: Data) {
   return { version: 2, created: now(), data: d };
+}
+export function backupFile(d: Data, demo: boolean) {
+  const parts: BlobPart[] = [
+    JSON.stringify({ version: 2, created: now(), demo }).slice(0, -1),
+    ',"data":{',
+  ];
+  for (const [i, key] of keys.entries()) {
+    parts.push((i ? "," : "") + JSON.stringify(key) + ":[");
+    const rows = d[key];
+    for (let offset = 0; offset < rows.length; offset += 512) {
+      parts.push(
+        new Blob([
+          (offset ? "," : "") +
+            JSON.stringify(rows.slice(offset, offset + 512)).slice(1, -1),
+        ]),
+      );
+    }
+    parts.push("]");
+  }
+  parts.push("}}");
+  return new Blob(parts, { type: "application/json" });
 }
 export function unpack(b: ReturnType<typeof backup>) {
   check(

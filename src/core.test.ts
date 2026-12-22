@@ -223,3 +223,52 @@ test("deletion removes local copies while preserving a new serial holder and the
   expect(queued).toContain(other.id);
   await db.delete();
 });
+
+import { backupFile } from "./validate";
+import { reuseHistory } from "./report";
+test("chunked export round trips and historical balances include backdated receipts", async () => {
+  const { d, c, sale } = setup();
+  for (let i = 0; i < 515; i++) sale(1000);
+  const next = structuredClone(d),
+    yesterday = shift(day(), -1);
+  post(next, c.id, yesterday, [], 1200, "Cash");
+  reuseHistory(d, next, report(d).all);
+  expect(report(next).bal(c.id, yesterday)).toBe(-1200);
+  expect(report(next).bal(c.id)).toBe(515 * 8000 - 1200);
+  const file = JSON.parse(await backupFile(next, false).text());
+  expect(file.demo).toBe(false);
+  expect(unpack(file)).toEqual(next);
+  file.data.ledger_entries[1].amount++;
+  expect(() => unpack(file)).toThrow("Check balances");
+});
+test("offline restart retains pending sale until matching acknowledgement", async () => {
+  const { d, c, p } = setup(),
+    shop = d.shops[0].id,
+    db = new Repository(uid());
+  await db.save(d, "setup", await credential("123456", "123456", shop));
+  const binding = {
+    actor: uid(),
+    shop,
+    device: uid(),
+    cursor: 0,
+    epoch: uid(),
+    last: "",
+  };
+  await db.table("cloud").put(binding);
+  const next = structuredClone(d);
+  post(next, c.id, day(), [item(p, 8000, 1000)], 0, "Cash");
+  await db.save(next, "Sale", undefined, d);
+  db.close();
+  const again = new Repository(db.name);
+  expect(report((await again.read())!).bal(c.id)).toBe(8000);
+  const [{ id }] = await again.table("pending").toArray();
+  const bound = { ...binding, cursor: 1 };
+  await expect(
+    again.acknowledge(binding, bound, [id], again.revision - 1),
+  ).rejects.toThrow("Records changed");
+  expect(await again.table("pending").count()).toBe(1);
+  await again.acknowledge(binding, bound, [id], again.revision);
+  expect(await again.table("pending").count()).toBe(0);
+  expect((await again.read())!.sales).toHaveLength(1);
+  await again.delete();
+});

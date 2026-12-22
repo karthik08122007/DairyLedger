@@ -37,11 +37,30 @@ export async function scope(
   check(t, "Access denied");
   return t;
 }
-export async function load(q: SQL, shop: string) {
+// Ordinary new sales need the catalogue and customer/serial state only.
+const catalogue = [
+  "shops",
+  "settings",
+  "products",
+  "product_price_history",
+  "serial_slots",
+  "customers",
+  "serial_assignments",
+];
+const additions = [
+  "sales",
+  "payments",
+  "sale_items",
+  "ledger_entries",
+  "audit_logs",
+  "sync_outbox",
+];
+export async function load(q: SQL, shop: string, metadataOnly = false) {
   const data: RecordRow = {};
   for (const k of tables) data[k] = [];
   const query =
     tables
+      .filter((k) => !metadataOnly || catalogue.includes(k))
       .map(
         (k) =>
           "select '" +
@@ -136,13 +155,24 @@ export async function sync(
   ops: Op[],
   cursor: number,
   epoch: string,
-  current?: { data?: Data },
+  current?: { data?: Data; accounts?: Set<string>; added?: string[] },
 ) {
   const shop = t.shop_id;
   check(
     epoch === t.epoch && cursor <= t.revision,
     "Cloud restored. Review local data before reconnecting.",
   );
+  const posting = ops.every(
+    (op) =>
+      op.patch &&
+      Object.keys(op.patch).every((k) => additions.includes(k)) &&
+      Array.isArray(op.patch.ledger_entries) &&
+      op.patch.ledger_entries.length > 0 &&
+      (!op.patch.audit_logs ||
+        (Array.isArray(op.patch.audit_logs) &&
+          op.patch.audit_logs.every((x: RecordRow) => !x?.original))),
+  );
+  if (current && posting) current.accounts = new Set();
   const ack: string[] = [];
   let conflict = "",
     data: Data | undefined;
@@ -162,10 +192,12 @@ export async function sync(
       ack.push(op.id);
       continue;
     }
-    const others = await q(
-      "select patch from changes where shop_id=$1 and revision>$2 and device<>$3",
-      [shop, op.base, op.device],
-    );
+    const others = posting
+      ? []
+      : await q(
+          "select patch from changes where shop_id=$1 and revision>$2 and device<>$3",
+          [shop, op.base, op.device],
+        );
     await q("savepoint operation_write");
     try {
       for (const { patch } of others)
@@ -184,7 +216,7 @@ export async function sync(
           )
             throw Error("Concurrent edit");
         }
-      data ??= await load(q, shop);
+      data ??= await load(q, shop, posting);
       const next = apply(data, op.patch, true);
       check(next.shops[0].id === shop, "Invalid shop");
       await event(
@@ -196,7 +228,13 @@ export async function sync(
       );
       await q("release savepoint operation_write");
       data = next;
-      if (current) current.data = next;
+      if (current) {
+        (current.added ??= []).push(op.id);
+        if (posting) {
+          for (const e of op.patch.ledger_entries ?? [])
+            if (e.customer) current.accounts!.add(e.customer);
+        } else current.data = next;
+      }
       ack.push(op.id);
     } catch (err) {
       await q("rollback to savepoint operation_write");

@@ -51,16 +51,21 @@ test("RLS for two identities and identical serials", async () => {
     await pg.run(async (q) => {
       await scope(q, x.s, x.u);
       await bills(q, x.s);
+      await backupShop(q, x.s);
     });
   }
   await pg.run(async (q) => {
     await scope(q, a.s, a.u);
+    expect(await q("select distinct shop_id from backup_blocks")).toEqual([
+      { shop_id: a.s },
+    ]);
     for (const table of [
       "customers",
       "sales",
       "ledger_entries",
       "payments",
       "bills",
+      "backups",
     ])
       expect(
         (await q("select shop_id from " + table)).map((x) => x.shop_id),
@@ -402,10 +407,102 @@ test("archived ledger erasure is owner-only, version checked and survives restor
     const snapshot = await load(q, s);
     expect(snapshot.customers.map((x) => x.id)).toEqual([other.id]);
     expect(report(snapshot).bal(other.id)).toBe(-500);
-    for (const k of ["backups", "changes", "bills", "messages"])
+    for (const k of [
+      "backups",
+      "backup_blocks",
+      "changes",
+      "bills",
+      "messages",
+    ])
       expect(JSON.stringify(await q("select * from " + k))).not.toContain(c.id);
     await restoreShop(q, s, backup, u.actor);
     expect((await load(q, s)).customers.map((x) => x.id)).toEqual([other.id]);
   });
   expect(await owner(restricted, auth, pull)).toEqual({ erase: [c.id] });
+});
+
+import { daily } from "./service.js";
+import { pruneBlocks } from "./blocks.js";
+test("verified backups share blocks, reject damage before restore and report failed daily jobs", async () => {
+  const { d, s, u } = fixture();
+  await pg.run((q) => migrate(q, u, d));
+  const run: Run = (fn) =>
+    pg.run(async (q) => {
+      await q("set local role dairy_api");
+      return fn(q);
+    });
+  const id = await run(async (q) => {
+    await scope(q, s, u);
+    const id = await backupShop(q, s),
+      before = await q("select hash from backup_blocks order by hash");
+    expect(before.length).toBeGreaterThan(0);
+    await backupShop(q, s);
+    await pruneBlocks(q, s);
+    expect(await q("select hash from backup_blocks order by hash")).toEqual(
+      before,
+    );
+    await q("delete from backup_blocks where hash=$1", [before[0].hash]);
+    return id;
+  });
+  await expect(
+    run(async (q) => {
+      await scope(q, s, u);
+      await restoreShop(q, s, id, u.actor);
+    }),
+  ).rejects.toThrow("damaged");
+  let fail = true;
+  const unreliable: Run = (fn) =>
+    run(async (q) => {
+      if (fail) {
+        fail = false;
+        throw Error("interrupted");
+      }
+      return fn(q);
+    });
+  await expect(daily(unreliable, s)).rejects.toThrow("interrupted");
+  await run(async (q) => {
+    await scope(q, s, u);
+    expect(await q("select id from customers")).toHaveLength(1);
+    expect(
+      await q("select key from operations where key='daily-backup-status'"),
+    ).toHaveLength(1);
+    await backupShop(q, s);
+    expect(
+      await q("select key from operations where key='daily-backup-status'"),
+    ).toHaveLength(0);
+  });
+});
+
+import { ancillary } from "./blocks.js";
+import { digest } from "./portal.js";
+test("a legacy snapshot can restore into a shop using verified blocks", async () => {
+  const { s, u, d, c, p } = fixture();
+  post(d, c.id, day(), [item(p, 8000, 1000)], 0, "Cash");
+  await pg.run((q) => migrate(q, u, d));
+  await pg.run(async (q) => {
+    await scope(q, s, u);
+    const copy = {
+      v: 1,
+      data: await load(q, s),
+      extra: Object.fromEntries(ancillary.map((k) => [k, []])),
+    };
+    const keys = new Set<string>();
+    JSON.stringify(copy, (k, v) => {
+      keys.add(k);
+      return v;
+    });
+    const hash = digest(JSON.stringify(copy, [...keys].sort()));
+    const [{ id }] = await q(
+      "insert into backups(shop_id,body) values($1,$2) returning id",
+      [s, JSON.stringify({ copy, hash })],
+    );
+    const next = structuredClone(d);
+    post(next, c.id, day(), [], 8000, "Cash");
+    await event(q, s, u, diff(d, next));
+    await restoreShop(q, s, id, u.actor);
+    expect(report(await load(q, s)).bal(c.id)).toBe(8000);
+    expect(
+      await q("select id from backups where body->>'version'='2'"),
+    ).toHaveLength(1);
+  });
 });

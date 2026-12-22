@@ -83,16 +83,65 @@ export async function bills(
   shop: string,
   today = day(),
   snapshot?: Data,
-) {
-  const d = snapshot ?? (await load(q, shop)),
+  accounts?: string[],
+): Promise<number> {
+  if (!snapshot) {
+    const base = await load(q, shop, true);
+    const ids = accounts ?? base.customers.map((c) => c.id);
+    let issued = 0;
+    // Bound peak memory when processing years of transactions.
+    for (let i = 0; i < ids.length; i += 10) {
+      const batch = ids.slice(i, i + 10);
+      const subset: Data = {
+        ...base,
+        customers: base.customers.filter((c) => batch.includes(c.id)),
+        sales: [],
+        payments: [],
+        adjustments: [],
+        sale_items: [],
+        ledger_entries: [],
+        audit_logs: [],
+      };
+      const source = [
+        "sales",
+        "payments",
+        "adjustments",
+        "ledger_entries",
+        "audit_logs",
+        "sale_items",
+      ];
+      const query =
+        source
+          .map(
+            (k) =>
+              "select '" +
+              k +
+              "' as source,seq,body from " +
+              k +
+              " where shop_id=$1 and " +
+              (k === "sale_items"
+                ? "sale_id in (select id from sales where shop_id=$1 and customer_id=any($2::uuid[]))"
+                : k === "audit_logs"
+                  ? "customer_id=any($2::uuid[]) and body->>'original' is not null"
+                  : "customer_id=any($2::uuid[])"),
+          )
+          .join(" union all ") + " order by source,seq";
+      for (const row of await q(query, [shop, batch]))
+        (subset as RecordRow)[row.source].push(row.body);
+      issued += await bills(q, shop, today, subset, batch);
+    }
+    return issued;
+  }
+  const d = snapshot,
     r = report(d),
     y = shift(today, -1),
     m = month(shift(month(today)[0], -1));
   const existing = await q(
-    "select distinct on(key) key,body,version from bills where shop_id=$1 order by key,version desc",
-    [shop],
+    "select distinct on(key) key,body,version from bills where shop_id=$1 and customer_id=any($2::uuid[]) order by key,version desc",
+    [shop, accounts ?? d.customers.map((c) => c.id)],
   );
   const old = new Map(existing.map((x) => [x.key, x]));
+  const byCustomer = Map.groupBy(existing, (x) => x.body.customer);
   const pending = await q(
     "select body from complaints where shop_id=$1 and state not in ('Resolved','Rejected')",
     [shop],
@@ -109,8 +158,7 @@ export async function bills(
     function period(a: string, b: string) {
       periods.set(c.id + ":" + a + ":" + b, [a, b]);
     }
-    for (const x of existing)
-      if (x.body.customer === c.id) period(x.body.a, x.body.b);
+    for (const x of byCustomer.get(c.id) ?? []) period(x.body.a, x.body.b);
     if (
       !c.archived ||
       r.account(c.id).some((e) => e.date >= m[0] && e.date <= m[1])

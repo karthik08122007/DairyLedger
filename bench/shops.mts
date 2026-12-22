@@ -127,6 +127,7 @@ async function main() {
     "202612190002_server",
     "202612210003_scale",
     "202612210004_scope",
+    "202612220005_reliability",
   ])
     await admin.query(
       readFileSync("supabase/migrations/" + f + ".sql", "utf8"),

@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import Papa from "papaparse";
 import {
   useApp,
@@ -28,7 +29,7 @@ import {
   type Data,
 } from "./model";
 import { credential } from "./auth";
-import { backup, unpack, Repository } from "./db";
+import { backupFile, unpack, Repository } from "./db";
 import { registerSW } from "virtual:pwa-register";
 export const db = new Repository(demo ? "DairyLedger-demo" : "DairyLedger");
 let promptEvent: (Event & { prompt?: () => Promise<void> }) | undefined;
@@ -116,15 +117,47 @@ export function Pricing() {
     </>
   );
 }
+function StorageStatus() {
+  const [protectedData, set] = useState<boolean>();
+  useEffect(() => {
+    navigator.storage
+      ?.persisted?.()
+      .then(set)
+      .catch(() => {});
+  }, []);
+  return (
+    <div>
+      {protectedData
+        ? "Device storage protected. Keep a separate backup."
+        : "This browser may remove local data. Keep a separate backup."}{" "}
+      {protectedData === false && navigator.storage?.persist && (
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              const ok = await navigator.storage.persist();
+              set(ok);
+              if (!ok)
+                alert(
+                  "Storage protection was not granted. Keep a separate backup.",
+                );
+            } catch (e) {
+              safe(e);
+            }
+          }}
+        >
+          Protect storage
+        </button>
+      )}
+    </div>
+  );
+}
 export function Settings() {
   const { d, save, go, r, lock, online, update } = useApp(),
     s = d.settings[0],
     shop = d.shops[0];
   function exportData() {
-    download(
-      "DairyLedger-" + day() + ".json",
-      JSON.stringify({ ...backup(d), demo }),
-    );
+    download("DairyLedger-" + day() + ".json", backupFile(d, demo));
     return save("Backup exported", (x) => {
       x.backup_metadata.push(row(x));
     });
@@ -322,6 +355,7 @@ export function Settings() {
       </details>
       <details className="panel">
         <summary>Backup and files</summary>
+        <StorageStatus />
         <section>
           <p>
             {d.customers.length} accounts · {d.sales.length} sales · Last export{" "}

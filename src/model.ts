@@ -21,12 +21,11 @@ export const date = (d: string) =>
         timeZone: "Asia/Kolkata",
       })
     : "—";
-export const money = (v: number) =>
-  "₹" +
-  (v / 100).toLocaleString("en-IN", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+const currency = new Intl.NumberFormat("en-IN", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+export const money = (v: number) => "₹" + currency.format(v / 100);
 export const balance = (n: number) =>
   n < 0 ? money(-n) + " advance" : n ? money(n) + " due" : "Settled";
 export const serial = (n: number) => "#" + String(n).padStart(3, "0");

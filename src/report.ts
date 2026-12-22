@@ -1,13 +1,13 @@
 import { type Data, sum, day, month, shift, qty, money } from "./model.js";
 const descriptions = new WeakMap<Data["sale_items"][number], string>();
-export function report(d: Data) {
+function entries(d: Data) {
   const sales = new Map(d.sales.map((x) => [x.id, x])),
     payments = new Map(d.payments.map((x) => [x.id, x])),
     adjustments = new Map(d.adjustments.map((x) => [x.id, x])),
     people = new Map(d.customers.map((x) => [x.id, x]));
   const groups = Map.groupBy(d.sale_items, (l) => l.sale),
     reversed = new Set(d.audit_logs.map((a) => a.original));
-  const all = d.ledger_entries
+  return d.ledger_entries
     .map((e) => {
       const sale = sales.get(e.ref),
         payment = payments.get(e.ref),
@@ -46,11 +46,61 @@ export function report(d: Data) {
       };
     })
     .sort((a, b) => a.date.localeCompare(b.date));
+}
+// Only link immutable UI snapshots after a successful append. Edits, corrections,
+// restored data and changed customer names always rebuild the report.
+type History = ReturnType<typeof entries>;
+const history = new WeakMap<Data, History>();
+export function reuseHistory(before: Data, next: Data, previous: History) {
+  if (
+    next.audit_logs.slice(before.audit_logs.length).some((a) => a.original) ||
+    JSON.stringify(before.customers) !== JSON.stringify(next.customers) ||
+    JSON.stringify(before.products) !== JSON.stringify(next.products)
+  )
+    return;
+  const added = entries({
+    ...next,
+    ledger_entries: next.ledger_entries.slice(before.ledger_entries.length),
+    sales: next.sales.slice(before.sales.length),
+    sale_items: next.sale_items.slice(before.sale_items.length),
+    payments: next.payments.slice(before.payments.length),
+    adjustments: next.adjustments.slice(before.adjustments.length),
+    audit_logs: next.audit_logs.slice(before.audit_logs.length),
+  });
+  if (!added.length) {
+    history.set(next, previous);
+    return;
+  }
+  const merged = previous.concat(added);
+  if (previous.length && added[0].date < previous[previous.length - 1].date)
+    merged.sort((a, b) => a.date.localeCompare(b.date));
+  history.set(next, merged);
+}
+export function report(d: Data) {
+  const people = new Map(d.customers.map((x) => [x.id, x])),
+    all = history.get(d) ?? entries(d);
   const active = all.filter((e) => !e.voided),
     by = Map.groupBy(active, (e) => e.customer);
   const account = (id: string | null) => by.get(id) || [];
-  const bal = (id: string | null, end = "9999-12-31") =>
-    sum(account(id), (e) => (e.date <= end ? e.amount : 0));
+  const balances = new Map<string | null, number[]>();
+  function bal(id: string | null, end = "9999-12-31") {
+    const rows = account(id);
+    if (!rows.length) return 0;
+    let sums = balances.get(id);
+    if (!sums) {
+      let total = 0;
+      sums = rows.map((e) => (total += e.amount));
+      balances.set(id, sums);
+    }
+    let lo = 0,
+      hi = rows.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (rows[mid].date <= end) lo = mid + 1;
+      else hi = mid;
+    }
+    return sums[lo - 1] ?? 0;
+  }
   function since(id: string) {
     let start = "",
       b = 0;

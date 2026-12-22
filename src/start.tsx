@@ -1,3 +1,4 @@
+import { checkBalances } from "./health";
 import { Connect } from "./Connect";
 import { useState } from "react";
 import {
@@ -94,7 +95,15 @@ export function Start({
                 navigator.storage?.persist?.().catch(() => {});
                 if (exists) {
                   await db.unlock(f.pin);
-                  ready((await db.read())!);
+                  const data = (await db.read())!;
+                  try {
+                    checkBalances(data);
+                  } catch {
+                    alert(
+                      "Balances could not be verified. Check the register against a trusted backup before entering new sales.",
+                    );
+                  }
+                  ready(data);
                   return;
                 }
                 const d = init(

@@ -14,7 +14,7 @@ import { db } from "./Settings";
 import { AccountSecurity, Connect } from "./Connect";
 import { Field, Form, safe, useApp, download, demo, label } from "./ui";
 import { type Binding } from "./delta";
-import { backup } from "./validate";
+import { backupFile } from "./validate";
 const replica = new Replica(db);
 export function useReplica(d: Data | undefined, ready: (d: Data) => void) {
   const [binding, B] = useState<Binding>(),
@@ -23,7 +23,8 @@ export function useReplica(d: Data | undefined, ready: (d: Data) => void) {
     [working, W] = useState(false),
     [info, F] = useState<Info>(),
     [tick, T] = useState(0);
-  const running = useRef(false),
+  const lastInfo = useRef({ time: 0, tick: -1, shop: "" }),
+    running = useRef(false),
     latest = useRef(d),
     fails = useRef(0);
   latest.current = d;
@@ -33,7 +34,8 @@ export function useReplica(d: Data | undefined, ready: (d: Data) => void) {
   useEffect(() => {
     if (!d || demo) return;
     let active = true,
-      timer: number;
+      timer: number,
+      idle = 0;
     async function run() {
       if (!active || !latest.current) return;
       if (running.current) {
@@ -51,7 +53,25 @@ export function useReplica(d: Data | undefined, ready: (d: Data) => void) {
         const x = await replica.exchange(latest.current);
         if (x?.data) ready(x.data);
         if (x?.again) delay = 100;
-        else F(await api("info", state.binding.shop));
+        else {
+          const prev = lastInfo.current;
+          if (
+            !state.pending ||
+            prev.shop !== state.binding.shop ||
+            tick !== prev.tick ||
+            Date.now() - prev.time > 15000
+          ) {
+            F(await api("info", state.binding.shop));
+            lastInfo.current = {
+              shop: state.binding.shop,
+              time: Date.now(),
+              tick,
+            };
+          }
+          if (!state.pending && !x?.data)
+            delay = Math.min(60000, 7000 * 2 ** Math.floor(idle++ / 4));
+          else idle = 0;
+        }
         B((await replica.state()).binding);
         P((await replica.state()).pending);
         fails.current = 0;
@@ -67,10 +87,12 @@ export function useReplica(d: Data | undefined, ready: (d: Data) => void) {
     }
     timer = window.setTimeout(run, 200);
     window.addEventListener("online", refresh);
+    window.addEventListener("focus", refresh);
     return () => {
       active = false;
       clearTimeout(timer);
       window.removeEventListener("online", refresh);
+      window.removeEventListener("focus", refresh);
     };
   }, [d, tick]);
   async function exclusive(fn: () => Promise<void>) {
@@ -88,6 +110,57 @@ export function useReplica(d: Data | undefined, ready: (d: Data) => void) {
   return { binding, pending, working, error, refresh, info, ready, exclusive };
 }
 export const CloudContext = createContext<ReturnType<typeof useReplica>>(null!);
+export function CloudNotice() {
+  const { binding, info, error, pending } = useContext(CloudContext),
+    { go, online, page } = useApp();
+  const [low, setLow] = useState(false);
+  useEffect(() => {
+    const poll = () =>
+      navigator.storage
+        ?.estimate?.()
+        .then(({ usage, quota }) =>
+          setLow(!!quota && (usage ?? 0) > quota * 0.85),
+        )
+        .catch(() => {});
+    poll();
+    const t = setInterval(poll, 60000);
+    return () => clearInterval(t);
+  }, []);
+  const last = info?.backups[0]?.created_at;
+  const warning = !binding
+    ? ""
+    : error
+      ? "Sync needs attention. Keep this device’s data."
+      : pending && !online
+        ? "Offline. Changes are saved here until you reconnect."
+        : info?.backupFailure
+          ? "Daily backup needs attention."
+          : info && !last
+            ? "No cloud backup yet."
+            : last && Date.now() - Date.parse(last) > 36 * 3600000
+              ? "Cloud backup overdue."
+              : "";
+  return (
+    <>
+      {low && (
+        <p role="alert" className="danger">
+          Storage nearly full. Back up your register and free space without
+          clearing app data.
+        </p>
+      )}
+      {warning && (
+        <p aria-live="polite" className="danger">
+          {warning}{" "}
+          {page !== "Sync Centre" && (
+            <button className="link" onClick={() => go("Sync Centre")}>
+              Check sync
+            </button>
+          )}
+        </p>
+      )}
+    </>
+  );
+}
 export function CloudStatus() {
   const { binding, error, working, pending } = useContext(CloudContext),
     { go, online } = useApp();
@@ -272,7 +345,11 @@ export function CloudPage() {
       refresh();
       return result;
     } catch (e) {
-      S("Could not save");
+      S(
+        type === "backup"
+          ? "Backup failed. Earlier backups kept."
+          : "Could not save",
+      );
       safe(e);
     }
   }
@@ -443,10 +520,7 @@ export function CloudPage() {
                     "Sign in with the linked account",
                   );
                   const current = await replica.state();
-                  download(
-                    "review.json",
-                    JSON.stringify({ ...backup(d), demo: false }),
-                  );
+                  download("review.json", backupFile(d, false));
                   download(
                     "pending.json",
                     JSON.stringify(await db.table("pending").toArray()),
@@ -514,7 +588,8 @@ export function CloudPage() {
                 <article key={x.id}>
                   {new Date(x.created_at).toLocaleString()} ·{" "}
                   {x.summary.customers} customers · {x.summary.sales} sales ·{" "}
-                  {x.summary.payments} payments
+                  {x.summary.payments} payments{" "}
+                  {x.version === "2" ? "· Verified when saved" : ""}
                   <Form
                     submit={async (f) => {
                       check(!pending && !error, "Sync changes first");

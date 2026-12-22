@@ -42,7 +42,7 @@
   "regions": ["bom1"],
   "functions": {
     "api/dairy.ts": {
-      "maxDuration": 60
+      "maxDuration": 300
     },
     "api/daily.ts": {
       "maxDuration": 300,
